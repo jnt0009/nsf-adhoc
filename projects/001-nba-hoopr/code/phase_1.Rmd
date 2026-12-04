@@ -1,0 +1,994 @@
+---
+title: "002-nba-hoopr: Pelicans"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    code_folding: hide
+---
+
+```{r}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+# here::i_am("code/eda.Rmd")
+# install.packages("pak")
+# pak::pak("sportsdataverse/hoopR")
+library(dplyr)
+library(ggplot2)
+library(hoopR)
+OKABE_ITO <- c("#0072B2", "#E69F00", "#56B4E9", "#D55E00", "#AAAAAA")
+```
+
+## How Bad are the Pels
+
+
+```{r}
+season <- 2025
+nba_team_box <- load_nba_team_box(seasons = season)
+dim(nba_team_box)
+colnames(nba_team_box)
+
+teams_to_drop <- c("Team Stars", "Team Stripes", "World")
+
+nba_team_box <- nba_team_box |> 
+    filter(!team_name %in% teams_to_drop) |> 
+    group_by(team_name) |> 
+    arrange(game_date) |> 
+    mutate(
+        game_number = row_number(),
+        fast_break_points = as.numeric(fast_break_points)
+    ) |>
+    filter(game_number <= 82) |> 
+    ungroup()
+    # View("temp")
+
+color_df <- nba_team_box |> select(team_name, team_color) |> distinct() |> mutate(team_color = paste0("#", team_color))
+```
+
+
+```{r}
+nba_team_box |> 
+    # filter(team_name == "Pelicans") |> 
+    group_by(team_name, team_color) |> 
+    summarise(across(c(stats), mean, .names = "{.col}_mean")) |> 
+    select(team_name, team_color, contains("mean")) |> 
+    mutate(
+        team_color = paste0("#", team_color),
+        # alternate_color = paste0("#", alternate_color)
+    ) |> 
+    ggplot(aes(assists_mean, reorder(team_name, assists_mean, fill = team_color))) +
+    geom_col() +
+    scale_color_identity() 
+
+nba_team_box |>
+    filter(!is.na(team_color), !is.na(team_alternate_color)) |> 
+    # filter(team_name == "Pelicans") |> 
+    group_by(team_name, team_color, team_alternate_color) |>
+    summarise(across(c(stats), mean, .names = "{.col}_mean")) |>
+    select(team_name, team_color, team_alternate_color, contains("mean")) |>
+    mutate(
+        team_color = paste0("#", team_color),
+        team_alternate_color = paste0("#", team_alternate_color),
+    ) |> 
+    tidyr::pivot_longer(
+        cols = contains("mean"),
+        names_to = "Stat"
+    ) |> 
+    # filter(Stat == "blocks_mean") |> 
+    ggplot(aes(
+        x = value, 
+        y = reorder(team_name, value), 
+        fill = if_else(team_name == "Pelicans", team_alternate_color, "gray")
+    )) +
+    geom_col() +
+    scale_fill_identity() +
+    # labs(x = "Assists per game", y = NULL) +
+    theme(legend.position = "none") +
+    facet_wrap(~Stat, scales = "free")
+
+```
+
+```{r}
+nba_team_box |> 
+    # filter(team_name == "Pelicans") |> 
+    group_by(team_name, team_winner) |> 
+    summarise(across(c(stats), mean, .names = "{.col}_mean")) |> 
+    select(team_winner, contains("mean")) 
+    mutate(
+        games = n(),
+        wins = sum(team_winner),
+        win_pct = wins / games
+    ) |> 
+    ggplot(aes())
+```
+
+
+
+```{r}
+nba_team_box |> 
+    colnames()
+
+quick_reg <- function(stat_name, nba_data) {
+    print(paste("running", stat_name))
+    mod <- glm(reformulate(stat_name, "team_winner"), data = nba_data, family = "binomial", na.action = na.exclude)
+    return(mod)
+}
+
+
+
+
+quick_reg("assists", nba_data = nba_team_box)
+stats <- colnames(nba_team_box)[20:37]
+regs <- lapply(stats, quick_reg, nba_data = nba_team_box)
+names(regs) <- stats          # so regs$assists works
+regs$assists
+```
+
+
+## Counting Stats 
+### Assists
+
+```{r}
+
+nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    summarise(
+        avg_ast = mean(assists)
+    ) |> 
+    ggplot(aes(avg_ast,team_name, fill = team_winner)) +
+    geom_col(position = "dodge") 
+
+
+```
+
+
+```{r}
+regs$assists |> summary()
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(regs$assists, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_smooth()
+
+```
+
+### Blocks
+
+
+```{r}
+nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    summarise(
+        avg_blocks = mean(blocks)
+    ) |> 
+    ggplot(aes(avg_blocks,team_name, fill = team_winner)) +
+    geom_col(position = "dodge") 
+
+
+```
+
+
+```{r}
+regs$blocks |> summary()
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(regs$assists, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+    
+
+```
+
+
+### defensive_rebounds
+
+```{r}
+nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    summarise(
+        avg_drebs = mean(defensive_rebounds)
+    ) |> 
+    ggplot(aes(avg_drebs,team_name, fill = team_winner)) +
+    geom_col(position = "dodge") 
+```
+
+```{r}
+model <- regs$defensive_rebounds
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+
+```
+
+### offensive_rebounds
+
+
+```{r}
+model <- regs$offensive_rebounds
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+```
+
+### Fast Break Points 
+
+```{r}
+model <- regs$fast_break_points
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+```
+
+### Field Goal Percent 
+
+
+```{r}
+model <- regs$field_goal_pct
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+```
+
+### field_goals_made
+
+```{r}
+model <- regs$field_goals_made
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+```
+
+### 
+
+```{r}
+model <- regs$field_goal_pct
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+```
+
+### Flagrant Fouls
+
+```{r}
+model <- regs$flagrant_fouls
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+```
+
+### Common Fouls
+```{r}
+model <- regs$fouls
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+
+```
+
+### "free_throw_pct"
+
+```{r}
+model <- regs$free_throw_pct
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+```
+
+
+```{r}
+
+model <- regs$free_throws_made
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+```
+
+
+```{r}
+model <- regs$free_throws_made
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+```
+
+
+```{r}
+model <- regs$free_throws_attempted
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+```
+
+
+```{r}
+model <- regs$largest_lead
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+```
+
+
+```{r}
+model <- regs$points_in_paint
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+```
+
+
+```{r}
+model <- regs$steals
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+```
+
+
+```{r}
+model <- regs$team_turnovers
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+```
+
+
+```{r}
+model <- regs$technical_fouls
+model |> summary()
+
+
+
+eval <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    predict(model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
+    as_tibble() |> 
+    ungroup() |>
+    bind_cols(nba_team_box) |> 
+    mutate(
+        fit = exp(fit),
+        pred = if_else(fit >= .5, T,F),
+        outcome = if_else(team_winner == pred, T, F)
+    )
+
+eval |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n)
+
+
+eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_hline(yintercept = .5)
+```

@@ -9,17 +9,38 @@ output:
 
 ```{r setup, include = FALSE}
 knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
-here::i_am("code/eda.Rmd")
+# here::i_am("code/eda.Rmd")
+# install.packages("pak")
+# pak::pak("sportsdataverse/hoopR")
 library(dplyr)
 library(ggplot2)
+library(hoopR)
 OKABE_ITO <- c("#0072B2", "#E69F00", "#56B4E9", "#D55E00", "#AAAAAA")
+
 ```
 
 <!-- Required in every project. If no EDA is warranted, say why here, with a date. -->
 
 ## The data: n at every stage
 
+```{r}
+season <- 2026
+nba_team_box <- load_nba_team_box(seasons = season)
+dim(nba_team_box)
+
+nba_team_box |>
+  filter(team_name == "Pelicans") |> 
+  print(n =10) 
+
+nba_team_box |>
+  filter(team_name == "Pelicans") |> 
+  select(team_location, team_name, game_date, field_goal_pct, team_winner) |> 
+  ggplot(aes(game_date, field_goal_pct, colour = team_winner)) +
+  geom_point() +
+  geom_smooth()
+```
 ## The unit of a row
+
 
 ## Level sets, asserted
 
