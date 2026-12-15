@@ -49,6 +49,7 @@ make_eval <- function(box_scores, models, stat) {
 }
 
 
+#### TODO: Fix this so stat is respected and picked off the regs as well as assigned to the rainbow table. Time box it to like 15-20 min.
 make_rainbow_table <- function(year, stat, models) {
     focus_model <- models |> pluck(stat)
     rainbow_table <- expand.grid(
@@ -62,7 +63,7 @@ make_rainbow_table <- function(year, stat, models) {
     predict(focus_model, newdata = _, interval = "response", stable=0, se.fit = T) |> 
     as_tibble() |> 
     mutate(
-        assits = row_number(),
+        assists = row_number(),
         prob = plogis(fit),
         odds = exp(fit),
         lower_ci = plogis(fit - 1.96 * `se.fit`),
@@ -70,6 +71,27 @@ make_rainbow_table <- function(year, stat, models) {
         odds = fit / (1 - fit)
     )
     rainbow_table
+}
+
+dress_box_scores <- function(box_scores, team_name, teams_to_drop) {
+
+    box_scores |>
+        filter(!team_name %in% teams_to_drop) |>
+        filter(!grepl("Team", team_name)) |> 
+        group_by(team_name) |> 
+        arrange(game_date) |> 
+        mutate(
+            game_number = row_number(),
+            fast_break_points = as.numeric(fast_break_points),
+            team_color = paste0("#", team_color),
+            team_alternate_color = paste0("#", team_alternate_color),
+            two_point_field_goals_made = (field_goals_made - three_point_field_goals_made),
+            two_point_field_goals_attempted = (field_goals_attempted - three_point_field_goals_attempted),
+            two_point_field_goal_pct  = round(((two_point_field_goals_made / two_point_field_goals_attempted) * 100), 0)
+        ) |>
+        filter(game_number <= 82) |> 
+        ungroup()
+
 }
 
 ```
@@ -91,31 +113,18 @@ To quantify how bad the Pelicans are we need to first establish the answer to th
 
 
 ```{r main_setup, include = F}
+teams_to_drop <- c("Team Stars", "Team Stripes", "World")
+focus_team_name <- "Pelicans"
 season <- 2025
 nba_team_box <- load_nba_team_box(seasons = season)
+nba_team_box <- dress_box_scores(box_scores = nba_team_box, teams_to_drop = teams_to_drop)
 # dim(nba_team_box)
 # colnames(nba_team_box)
 stats <- colnames(nba_team_box)[20:37]
+stats <- c(stats, colnames(nba_team_box)[88:90])
 regs <- lapply(stats, quick_reg, nba_data = nba_team_box)
-focus_team_name <- "Pelicans"
-teams_to_drop <- c("Team Stars", "Team Stripes", "World")
 
-nba_team_box <- nba_team_box |> 
-    filter(!team_name %in% teams_to_drop) |>
-    filter(!grepl("Team", team_name)) |> 
-    group_by(team_name) |> 
-    arrange(game_date) |> 
-    mutate(
-        game_number = row_number(),
-        fast_break_points = as.numeric(fast_break_points),
-        team_color = paste0("#", team_color),
-        team_alternate_color = paste0("#", team_alternate_color),
-    ) |>
-    filter(game_number <= 82) |> 
-    ungroup()
-    # View("temp")
-
-    focus_df <- nba_team_box |> 
+focus_df <- nba_team_box |> 
     # filter(team_name == "Pelicans") |> 
     group_by(team_name, team_color) |> 
     summarise(across(c(stats), mean, .names = "{.col}_mean")) |> 
@@ -158,7 +167,6 @@ added_stat <- regs |> pluck("assists", "coefficients", 2) |> exp() |>  (\(x) x -
 Let's statrt with the assists. The `r focus_team_name` ranked  `r team_ast_rank` on the `r season`. In `r season` there were `r fewer_stat_wins` teams that averaged fewer assists than in wins than losses.
 
 ```{r}
-#### TODO Add a patchwork to each pair of charts
 p1 <- focus_df |> 
     ggplot(aes(assists_mean, reorder(team_name, assists_mean), fill = team_color)) +
     geom_col() +
@@ -209,12 +217,12 @@ eval |>
 
 
 rainbow_table <- make_rainbow_table("2026", "assists", regs)
-tipping_point <- rainbow_table |> filter(prob > .5) |> slice_head(n=1) |> pull(assits)
+tipping_point <- rainbow_table |> filter(prob > .5) |> slice_head(n=1) |> pull(assists)
 
 ```
 
 
-The chances of winning a game with no assists in 2026 `r win_chance`. There is no team that had a higher average number of assits in wins than they did in losses. Each assist raises the odds about `r added_stat` to the odds of winning for a team in 2026. This is a weak predictor in wins, but it does add context. All things held equal `r tipping_point` is the aveage number of assists needed to flip probability of winning a game. All things being equal of course. 
+The chances of winning a game with no assists in 2026 `r win_chance`. There is no team that had a higher average number of assists in wins than they did in losses. Each assist raises the odds about `r added_stat` to the odds of winning for a team in 2026. This is a weak predictor in wins, but it does add context. All things held equal `r tipping_point` is the aveage number of assists needed to flip probability of winning a game. All things being equal of course. 
 
 
 ```{r}
@@ -226,9 +234,107 @@ p1 <- eval |>
     geom_smooth()
 
 p2 <- rainbow_table |> 
-    ggplot(aes(assits, prob)) +
+    ggplot(aes(assists, prob)) +
     geom_point()
 
 p1 + p2
 ```
 
+### Shooting
+This comes in a few flavors. 2 vs 3 pointers makes vs misses. 
+
+## 2 Field Goal Attempts
+This is only the amount of 2 pointers taken in a vacuum. 
+```{r field_goal_setup, include = F}
+quick_reg("two_point_field_goals_attempted", nba_data = nba_team_box)
+names(regs) <- stats          # so regs$assists works
+team_tpa_rank <- focus_df |> mutate(tpa_rank = min_rank(two_point_field_goals_attempted_mean)) |> filter(team_name == focus_team_name) |> pull(tpa_rank)
+team_tpa_rank <- 30 - team_tpa_rank
+
+fewer_stat_wins <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    summarise(
+        two_pointers_attempted_mean = mean(two_point_field_goals_attempted)
+    ) |> 
+    tidyr::pivot_wider(names_from = team_winner, values_from = "two_pointers_attempted_mean") |> 
+    mutate(
+        z = if_else(`TRUE` > `FALSE`, 0, 1)
+    ) |> 
+    ungroup() |> 
+    summarise(z = sum(z)) |> 
+    pull(z)
+
+
+win_chance <- regs |> pluck("two_point_field_goals_attempted", "coefficients", 1) |> exp() |> percent(accuracy = .01)
+added_stat <- regs |> pluck("two_point_field_goals_attempted", "coefficients", 2) |> exp() |>  (\(x) x - 1)() |> percent(accuracy = .01)
+```
+
+Harp on the fewer stat wins
+```{r}
+p1 <- 
+    focus_df |> 
+    ggplot(aes(two_point_field_goals_attempted_mean, reorder(team_name, two_point_field_goals_attempted_mean), fill = team_color)) +
+    geom_col() +
+    # geom_boxplot() +
+    scale_fill_identity() 
+
+p2 <- nba_team_box |> 
+    group_by(team_name, team_winner) |> 
+    ggplot(aes(two_point_field_goals_attempted,team_name, fill = team_winner)) +
+    geom_boxplot(position = "dodge") 
+
+p1 + p2
+```
+
+
+```{r}
+eval <- make_eval(box_scores = nba_team_box, models = regs, stat = "two_point_field_goals_attempted")
+
+## How many of these teams made the playoffs
+eval |> 
+    summarise(
+        total_games = n(),
+        correctly_guessed = sum(outcome)
+    ) |> 
+    mutate(
+        correct_prediction = (correctly_guessed / total_games) |> percent()
+    ) |> 
+    kable()
+
+## How many of these teams made the playoffs
+eval |> 
+    group_by(team_name) |> 
+    summarise(
+        n = n(),
+        hits = sum(outcome)
+    ) |> 
+    mutate(pct = hits / n) |> 
+    arrange(desc(pct)) |> 
+    mutate(
+        correct_prediction = percent(pct),
+        tpa_rank = row_number()
+    ) |> 
+    filter(between(tpa_rank,0,5) | between(tpa_rank,26,30)) |> 
+    select(team_name, correct_prediction, tpa_rank) |> 
+    kable()
+
+#### TODO fix so I don't have to rename
+rainbow_table <- make_rainbow_table("2026", "assists",regs) |> rename(two_point_field_goals_attempted = assists)
+tipping_point <- rainbow_table |> filter(prob > .5) |> slice_head(n=1) |> pull(two_point_field_goals_attempted)
+```
+
+
+```{r}
+p1 <- eval |> 
+    filter(team_name == "Pelicans" ) |> 
+    mutate(fit = if_else(fit > 1, 1, fit)) |> 
+    ggplot(aes(game_date_time, fit, group = team_name)) +
+    geom_point(aes(colour = team_winner)) +
+    geom_smooth()
+
+p2 <- rainbow_table |> 
+    ggplot(aes(two_point_field_goals_attempted, prob)) +
+    geom_point()
+
+p1 + p2
+```
